@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from . import guidance
+
 OWASP_2025_NAMES = {
     "A01": "Broken Access Control",
     "A02": "Security Misconfiguration",
@@ -156,95 +158,46 @@ CWE_TITLES = {
     1336: "Template Injection",
     1357: "Untrustworthy Component",
     1395: "Vulnerable Third-Party Component",
+    # Added together with the summary, impact and remediation texts in guidance.py.
+    11: "Debug Mode Enabled",
+    119: "Buffer Overflow",
+    120: "Buffer Overflow",
+    125: "Out-of-Bounds Read",
+    134: "Externally Controlled Format String",
+    183: "Permissive CORS Policy",
+    242: "Use of Dangerous Function",
+    297: "Certificate Host Name Not Checked",
+    300: "Connection Open to Interception",
+    307: "No Limit on Login Attempts",
+    310: "Broken or Risky Cryptography",
+    320: "Key Management Weakness",
+    322: "SSH Host Key Not Checked",
+    323: "Nonce or Key Reuse",
+    346: "Origin Validation Error",
+    353: "Missing Integrity Check",
+    362: "Race Condition",
+    367: "Race Condition",
+    415: "Double Free",
+    416: "Use After Free",
+    441: "Server-Side Request Forgery (SSRF)",
+    470: "Unsafe Reflection",
+    477: "Use of Obsolete Function",
+    523: "Unprotected Transport of Credentials",
+    538: "Sensitive Information in Accessible Files",
+    540: "Sensitive Information in Source Code",
+    548: "Directory Listing",
+    778: "Insufficient Logging",
+    780: "RSA Without OAEP Padding",
+    787: "Out-of-Bounds Write",
+    922: "Insecure Storage of Sensitive Information",
+    1204: "Weak Initialization Vector",
+    1323: "Tracing Enabled",
+    1390: "Weak Authentication",
+    1391: "Weak Credentials",
+    1392: "Default Credentials",
+    1393: "Default Password",
 }
 
-_ADVICE = [
-    ({89}, "Use parameterized queries (prepared statements) or the ORM's query builder and pass "
-           "user input as bound parameters. Never build SQL by concatenating or formatting strings "
-           "with user input. Give the application's database account only the permissions it needs."),
-    ({79, 80, 116}, "Encode output for the place it is written (HTML body, attribute, JavaScript or "
-                    "URL). Keep the template engine's auto-escaping on, do not write raw request data "
-                    "into responses, and clean any HTML you must accept with a proven sanitizer "
-                    "library. A Content-Security-Policy header adds a second layer of protection."),
-    ({77, 78, 88}, "Do not pass user input to a shell. Use a library function instead of running a "
-                   "command, or start the program with an argument list and no shell (for example "
-                   "shell=False) after checking the input against an allow-list."),
-    ({94, 95, 96, 917, 1336}, "Never pass user input to eval, exec, Function(), expression languages "
-                              "or template-rendering functions. Parse data with safe parsers such as "
-                              "JSON, or map the input to a fixed set of allowed operations."),
-    ({22, 23, 36, 73, 98}, "Do not build file paths or include targets from user input. Map the "
-                           "user's choice to an allow-list of known files, or normalize the path and "
-                           "check that it stays inside the intended folder."),
-    ({502}, "Do not deserialize untrusted data with native serializers (pickle, Java "
-            "ObjectInputStream, PHP unserialize, .NET BinaryFormatter, unsafe YAML loaders). Use a "
-            "data-only format such as JSON with validation, or sign the data and verify it first."),
-    ({326, 327, 328, 329, 916, 759, 760}, "Use current algorithms: AES-GCM for encryption, SHA-256 "
-                                          "or stronger for integrity checks, and Argon2id, bcrypt, "
-                                          "scrypt or PBKDF2 for passwords. Avoid MD5, SHA-1, DES, "
-                                          "3DES, RC4 and ECB mode."),
-    ({330, 338}, "Use a cryptographically secure random generator for tokens, passwords and keys, for "
-                 "example Python's secrets module, Java SecureRandom or Node's crypto.randomBytes."),
-    ({259, 798, 321, 522, 256, 260}, "Remove the secret from the source code and rotate it, because "
-                                     "anyone with access to the code or its history can read it. "
-                                     "Load secrets at runtime from environment variables or a "
-                                     "secrets manager."),
-    ({601}, "Redirect only to relative paths or to an allow-list of trusted domains. Do not redirect "
-            "to a URL taken directly from the request."),
-    ({918}, "Check outbound URLs against an allow-list of hosts and schemes, block internal and cloud "
-            "metadata addresses, and do not let users control the full URL of server-side requests."),
-    ({611, 776}, "Disable DTDs and external entity resolution in the XML parser, or use a parser that "
-                 "is safe by default (for example defusedxml in Python)."),
-    ({352}, "Turn on the framework's CSRF protection (anti-CSRF tokens) for every state-changing "
-            "request and set the SameSite attribute on session cookies."),
-    ({319, 311, 312}, "Protect sensitive data in transit with HTTPS/TLS and encrypt it at rest. "
-                      "Redirect plain HTTP to HTTPS."),
-    ({295}, "Keep TLS certificate verification turned on. Do not disable verification or accept all "
-            "certificates, even for testing code that may reach production."),
-    ({489, 215, 11}, "Turn off debug mode and detailed error pages in production, and read this "
-                     "setting from environment-specific configuration."),
-    ({614, 1004, 1275}, "Set the Secure, HttpOnly and SameSite attributes on session and "
-                        "authentication cookies."),
-    ({284, 285, 639, 862, 863}, "Check on every request that the current user is allowed to perform "
-                                "the action or read the object, using one central authorization "
-                                "mechanism."),
-    ({250, 269}, "Run the application with the fewest privileges it needs, for example as a non-root "
-                 "user inside containers."),
-    ({605, 668}, "Bind services to a specific interface (for example 127.0.0.1) unless they must be "
-                 "reachable from the network, and protect exposed services with authentication and "
-                 "a firewall."),
-    ({117, 532}, "Do not write secrets or personal data to logs, and remove line breaks from user "
-                 "input before logging it."),
-    ({209, 390, 391, 396, 397, 703, 754, 755}, "Handle errors deliberately: catch specific "
-                                               "exceptions, log them, and fail safely. Do not "
-                                               "silently ignore errors or show stack traces to "
-                                               "users."),
-    ({400, 1333}, "Limit input size and avoid regular expressions with nested quantifiers on user "
-                  "input, or use a regex engine with linear-time matching."),
-    ({1321}, "Do not merge user-controlled objects without filtering keys such as __proto__, "
-             "constructor and prototype. Use Map or Object.create(null) for user-keyed data."),
-    ({915}, "Copy only an explicit allow-list of fields from the request into your models."),
-    ({943}, "Check input types and use the database driver's query builders. Do not pass raw request "
-            "objects into queries."),
-    ({90, 643}, "Use parameterized APIs or escape special characters in user input before building "
-                "LDAP or XPath queries."),
-    ({434}, "Check file type and size, store uploads outside the web root under generated names, and "
-            "never execute uploaded files."),
-    ({377}, "Create temporary files with secure functions (for example tempfile.mkstemp) instead of "
-            "fixed or predictable names."),
-    ({276, 732}, "Give files and resources only the permissions they need."),
-    ({942}, "Allow only trusted origins in the CORS policy. Never combine a wildcard origin with "
-            "credentials."),
-    ({345, 353, 494, 829}, "Verify the integrity of code you load from elsewhere: use Subresource "
-                           "Integrity for scripts, and pin dependencies, images and CI actions to "
-                           "fixed versions or digests."),
-    ({384, 613}, "Create a new session ID after login and expire idle sessions."),
-    ({287, 306, 307, 521}, "Require authentication for sensitive functions, limit login attempts and "
-                           "enforce a strong password policy."),
-    ({1035, 1104, 1357, 1395, 937}, "Upgrade the package to a version that fixes the vulnerability "
-                                    "(see \"Fixed in\"), then retest. Remove the package if it is "
-                                    "no longer needed."),
-]
-ADVICE_BY_CWE = {cwe: text for cwes, text in _ADVICE for cwe in cwes}
 DEFAULT_SECURITY_ADVICE = (
     "Review the code at this location and apply the fix described in the finding and its references."
 )
@@ -265,6 +218,8 @@ _KEYWORD_CWES = [
     (re.compile(r"\bssrf\b|[-_.]ssrf"), 918),
     (re.compile(r"open[-_]redirect"), 601),
     (re.compile(r"\bxxe\b|[-_.]xxe"), 611),
+    # These rules are labelled CWE-915 (mass assignment), which gives the wrong title and impact.
+    (re.compile(r"prototype[-_]pollution"), 1321),
 ]
 
 
@@ -327,8 +282,9 @@ def title_for(cwe: int | None, fallback: str) -> str:
 
 
 def advice_for(cwe: int | None, security: bool = True) -> str:
-    if cwe and cwe in ADVICE_BY_CWE:
-        return ADVICE_BY_CWE[cwe]
+    text = guidance.remediation_text(cwe)
+    if text:
+        return text
     return DEFAULT_SECURITY_ADVICE if security else DEFAULT_QUALITY_ADVICE
 
 

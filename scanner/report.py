@@ -14,7 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from . import config, db, taxonomy
+from . import config, db, guidance, taxonomy
 from .models import BAD_PRACTICE, DEPENDENCY, SECRET, SECURITY, SEVERITIES, SEVERITY_RANK
 from .tools.dependencies import recommended_upgrade
 
@@ -29,6 +29,7 @@ HEADER_FILL = "1F3A5F"
 LIGHT_FILL = "EEF2F7"
 CODE_FILL = "F4F4F4"
 ACCENT = RGBColor(0x1F, 0x3A, 0x5F)
+MUTED = RGBColor(0x5F, 0x6B, 0x7D)
 CATEGORY_LABELS = {
     SECURITY: "Security weakness in the code",
     SECRET: "Hardcoded secret",
@@ -44,6 +45,31 @@ SEVERITY_MEANING = {
 }
 MAX_LOCATIONS = 50
 MAX_EXAMPLES = 2
+MAX_NOTES = 3
+DEPENDENCY_IMPACT = (
+    "Known vulnerabilities are published with technical details, and attack tools often follow soon "
+    "after, so they are among the easiest weaknesses to exploit. The effect depends on each "
+    "vulnerability: the summaries below name the type, such as denial of service, cross-site scripting "
+    "or code execution. A vulnerability usually matters only if your code uses the affected part of the "
+    "package, so check how each package is used when deciding what to fix first."
+)
+DEPENDENCY_REMEDIATION = (
+    "Upgrade each package to at least the version in the \"Upgrade to\" column, update the lock file and "
+    "run your tests.",
+    "If the package is pulled in by another package (a transitive dependency), upgrade that parent "
+    "package, or use your package manager's override or resolution setting.",
+    "If no fixed version exists, replace the package or apply the workaround from the advisory. The "
+    "dashboard links to each advisory on osv.dev.",
+    "Scan again to confirm the vulnerabilities are gone.",
+)
+QUALITY_IMPACT = (
+    "Complex or inconsistent code is harder to review and test, so security bugs are more likely to be "
+    "added and missed. Some of these issues can also cause errors or unexpected behaviour in production."
+)
+QUALITY_REMEDIATION = (
+    "Fix these issues when the affected code is next changed, starting with the highest severity. The "
+    "Recommendation column describes the change for each issue."
+)
 
 _INVALID_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
@@ -224,11 +250,49 @@ def _code_block(doc, start: int, code: str, highlight: tuple[int, int]) -> None:
             run.add_break()
 
 
-def _label_paragraph(doc, label: str, text: str) -> None:
+def _section_label(doc, text: str) -> None:
+    """A small heading inside a finding, such as Summary, Impact or Remediation."""
+    paragraph = doc.add_paragraph()
+    paragraph.paragraph_format.space_before = Pt(6)
+    paragraph.paragraph_format.space_after = Pt(2)
+    paragraph.paragraph_format.keep_with_next = True  # never leave a label alone at the bottom of a page
+    run = paragraph.add_run(text)
+    run.bold = True
+    run.font.size = Pt(10.5)
+    run.font.color.rgb = ACCENT
+
+
+def _add_rich_text(paragraph, text: str) -> None:
+    """Add text, showing `code` (Markdown backticks in scanner messages) in a code font."""
+    text = clean(text)
+    parts = text.split("`")
+    if len(parts) % 2 == 0:  # unmatched backtick: show the text as it is
+        parts = [text]
+    for index, part in enumerate(parts):
+        if not part:
+            continue
+        run = paragraph.add_run(part)
+        if index % 2:
+            run.font.name = "Consolas"
+            run.font.size = Pt(9)
+
+
+def _text_paragraph(doc, text: str) -> None:
     paragraph = doc.add_paragraph()
     paragraph.paragraph_format.space_after = Pt(4)
-    paragraph.add_run(label + " ").bold = True
-    paragraph.add_run(clean(text))
+    _add_rich_text(paragraph, text)
+
+
+def _bullets(doc, items) -> None:
+    for item in items:
+        paragraph = doc.add_paragraph(style="List Bullet")
+        paragraph.paragraph_format.space_after = Pt(2)
+        _add_rich_text(paragraph, item)
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
 # ---------------------------------------------------------------- charts
@@ -285,6 +349,7 @@ def _issue_groups(findings: list[dict]) -> list[dict]:
     for (category, title), items in groups.items():
         items.sort(key=lambda f: (f["severity_rank"], f["file"], f["line"]))
         cwes = list(dict.fromkeys(f["cwe"] for f in items if f["cwe"]))
+        owasp = next((f["owasp"] for f in items if f["owasp"]), "")
         result.append({
             "category": category,
             "title": title,
@@ -292,13 +357,40 @@ def _issue_groups(findings: list[dict]) -> list[dict]:
             "items": items,
             "severity": items[0]["severity"],
             "rank": items[0]["severity_rank"],
-            "owasp": next((f["owasp"] for f in items if f["owasp"]), ""),
+            "owasp": owasp,
             "files": len({f["file"] for f in items}),
+            # Summary, impact and remediation texts. Chosen when the report is built, so
+            # reports for older scans get them too.
+            "guidance": guidance.for_issue(title, taxonomy.cwe_numbers(cwes), owasp),
         })
     result.sort(key=lambda g: (g["rank"], -len(g["items"]), g["title"]))
     for number, group in enumerate(result, start=1):
         group["id"] = f"F-{number:02d}"
     return result
+
+
+def _scanner_notes(items: list[dict]) -> tuple[list[tuple[str, str]], int]:
+    """Distinct scanner messages with the first place each one was reported, and how many were left out."""
+    notes: dict[str, str] = {}
+    for finding in items:
+        message = " ".join(str(finding["message"] or "").split())
+        if message and message not in notes:
+            notes[message] = _location(finding)
+    shown = list(notes.items())[:MAX_NOTES]
+    return [(_shorten(message, 420), location) for message, location in shown], len(notes) - len(shown)
+
+
+def _headline_fix(group: dict) -> str:
+    guide = group["guidance"]
+    if guide.specific:
+        return guide.remediation[0]
+    return f"Follow the scanner notes in {group['id']} (section 4)."
+
+
+def _owasp_short(label: str) -> str:
+    """'A05:2025 - Injection' becomes 'A05 Injection' (the table header already names the 2025 list)."""
+    match = re.match(r"(A\d{2}):2025 - (.+)", label or "")
+    return f"{match.group(1)} {match.group(2)}" if match else "Not mapped"
 
 
 def _overall_risk(findings: list[dict]) -> str:
@@ -438,9 +530,15 @@ def _executive_summary(doc, scan: dict, open_findings: list[dict], groups: list[
         doc.add_heading("Fix these first", level=2)
         for group in priority:
             item = doc.add_paragraph(style="List Bullet")
-            item.add_run(f"{group['id']} {group['title']}").bold = True
-            item.add_run(clean(f" ({group['severity']}, {_plural(len(group['items']), 'occurrence')}): "
-                               f"{group['items'][0]['fix'] or taxonomy.advice_for(_cwe_number(group['cwe']))}"))
+            item.paragraph_format.space_after = Pt(4)
+            item.add_run(clean(f"{group['id']} {group['title']}")).bold = True
+            item.add_run(f" ({group['severity']}, {_plural(len(group['items']), 'occurrence')})")
+            item.add_run().add_break()
+            item.add_run("Impact: ").italic = True
+            item.add_run(group["guidance"].impact_short + ".")
+            item.add_run().add_break()
+            item.add_run("Remediation: ").italic = True
+            _add_rich_text(item, _headline_fix(group))
     dependencies = [f for f in open_findings if f["category"] == DEPENDENCY]
     if dependencies:
         packages = {(f["extra"].get("package"), f["extra"].get("version")) for f in dependencies}
@@ -449,11 +547,6 @@ def _executive_summary(doc, scan: dict, open_findings: list[dict], groups: list[
         item.add_run(f": upgrade {_plural(len(packages), 'third-party package')} with "
                      f"{_plural(len(dependencies), 'known vulnerability', 'known vulnerabilities')} (see section 5).")
     doc.add_page_break()
-
-
-def _cwe_number(label: str) -> int | None:
-    numbers = taxonomy.cwe_numbers(label)
-    return numbers[0] if numbers else None
 
 
 def _scope(doc, scan: dict, versions: dict) -> None:
@@ -499,6 +592,11 @@ def _scope(doc, scan: dict, versions: dict) -> None:
         "one finding. Severity combines the scanner's rating with the rule's likelihood, impact and "
         "confidence. Each security finding is mapped to a CWE weakness and an OWASP Top 10:2025 category."
     )
+    doc.add_paragraph(
+        "For each type of issue, the report gives a summary, the possible impact and remediation steps. "
+        "These describe the weakness in general. The scanner notes, affected locations and code examples "
+        "show the specific cases found in this code."
+    )
     doc.add_heading("Limitations", level=2)
     doc.add_paragraph(
         "Automated scanners find known code patterns. They can report issues that are not exploitable "
@@ -515,10 +613,10 @@ def _summary_table(doc, groups: list[dict], open_findings: list[dict]) -> None:
     if not security_groups:
         doc.add_paragraph("No security weaknesses or hardcoded secrets were found in the code.")
     else:
-        rows = [[g["id"], g["severity"], g["title"], g["owasp"] or "Not mapped", f"{len(g['items'])}"]
-                for g in security_groups]
-        _table(doc, ["ID", "Severity", "Issue", "OWASP Top 10:2025", "Count"], rows,
-               widths=[1.4, 2.0, 6.6, 5.6, 1.4], severity_col=1)
+        rows = [[g["id"], g["severity"], g["title"], g["guidance"].impact_short, _owasp_short(g["owasp"]),
+                 f"{len(g['items'])}"] for g in security_groups]
+        _table(doc, ["ID", "Severity", "Issue", "Impact", "OWASP Top 10:2025", "Count"], rows,
+               widths=[1.3, 1.9, 4.2, 5.0, 3.2, 1.4], severity_col=1)
     dependency_count = sum(1 for f in open_findings if f["category"] == DEPENDENCY)
     quality_count = sum(1 for f in open_findings if f["category"] == BAD_PRACTICE)
     doc.add_paragraph(f"Vulnerable dependencies: {dependency_count} (section 5). "
@@ -535,7 +633,6 @@ def _details(doc, groups: list[dict]) -> None:
     for group in security_groups:
         items = group["items"]
         doc.add_heading(clean(f"{group['id']}  {group['title']}"), level=2)
-        cwe_number = _cwe_number(group["cwe"])
         cwe_text = ", ".join(
             f"CWE-{n} {taxonomy.CWE_TITLES[n]}" if n in taxonomy.CWE_TITLES else f"CWE-{n}"
             for n in taxonomy.cwe_numbers(group["cwe"])
@@ -551,9 +648,38 @@ def _details(doc, groups: list[dict]) -> None:
             ("Occurrences", f"{len(items)} in {_plural(group['files'], 'file')}"),
             ("Detected by", ", ".join(reported)),
         ])
-        _label_paragraph(doc, "Scanner message:", items[0]["message"] or group["title"])
-        _label_paragraph(doc, "How to fix:", items[0]["fix"] or taxonomy.advice_for(cwe_number))
-        doc.add_paragraph().add_run("Affected locations").bold = True
+        guide = group["guidance"]
+
+        _section_label(doc, "Summary")
+        if guide.summary:
+            _text_paragraph(doc, guide.summary)
+        notes, more = _scanner_notes(items)
+        if notes:
+            label = doc.add_paragraph()
+            label.paragraph_format.space_after = Pt(2)
+            label.paragraph_format.keep_with_next = True
+            label.add_run("Scanner notes:").italic = True
+            for message, location in notes:
+                paragraph = doc.add_paragraph(style="List Bullet")
+                paragraph.paragraph_format.space_after = Pt(2)
+                _add_rich_text(paragraph, message)
+                where = paragraph.add_run(clean(f"  ({location})"))
+                where.font.size = Pt(8.5)
+                where.font.color.rgb = MUTED
+            if more:
+                paragraph = doc.add_paragraph()
+                run = paragraph.add_run(f"The dashboard shows {_plural(more, 'more scanner message')} for "
+                                        "this issue.")
+                run.font.size = Pt(8.5)
+                run.font.color.rgb = MUTED
+
+        _section_label(doc, "Impact")
+        _text_paragraph(doc, guide.impact)
+
+        _section_label(doc, "Remediation")
+        _bullets(doc, guide.remediation)
+
+        _section_label(doc, "Affected locations")
         rows = [[str(i), _location(f), f["severity"], f["extra"].get("rule_name") or f["rule_id"]]
                 for i, f in enumerate(items[:MAX_LOCATIONS], start=1)]
         _table(doc, ["#", "Location", "Severity", "Rule"], rows, widths=[0.8, 8.4, 2.0, 5.8],
@@ -589,18 +715,28 @@ def _dependencies(doc, open_findings: list[dict]) -> None:
     for finding in items:
         extra = finding["extra"]
         packages[(extra.get("package"), extra.get("version"), extra.get("ecosystem"))].append(finding)
+    worst = min(items, key=lambda f: (f["severity_rank"], -_cvss(f)))
+    worst_summary = _shorten(worst["extra"].get("summary") or worst["message"], 300).rstrip(".")
+    _section_label(doc, "Summary")
+    _text_paragraph(doc, f"The project uses {_plural(len(packages), 'third-party package')} with "
+                         f"{_plural(len(items), 'known vulnerability', 'known vulnerabilities')}. The most severe "
+                         f"is {worst['rule_id']} in {worst['extra'].get('package')} "
+                         f"{worst['extra'].get('version')} ({worst['severity']}): {worst_summary}.")
+    _section_label(doc, "Impact")
+    _text_paragraph(doc, DEPENDENCY_IMPACT)
+    _section_label(doc, "Remediation")
+    _bullets(doc, DEPENDENCY_REMEDIATION)
+    _section_label(doc, "Packages to upgrade")
     rows = []
     for (name, version, ecosystem), vulns in sorted(packages.items(),
                                                     key=lambda kv: (min(v["severity_rank"] for v in kv[1]),
                                                                     -len(kv[1]))):
-        worst = min(vulns, key=lambda v: v["severity_rank"])["severity"]
+        package_worst = min(vulns, key=lambda v: v["severity_rank"])["severity"]
         target = recommended_upgrade(version, [v["extra"].get("fixed", []) for v in vulns])
         found_in = list(dict.fromkeys(f for v in vulns for f in [v["file"], *v["extra"].get("also_in", [])]))
         where = found_in[0] + (f" (+{len(found_in) - 1} more)" if len(found_in) > 1 else "")
-        rows.append([f"{name} {version}", ecosystem, worst, str(len(vulns)), target or "No fix listed", where])
-    doc.add_paragraph(f"{_plural(len(items), 'known vulnerability', 'known vulnerabilities')} in "
-                      f"{_plural(len(packages), 'package')}. Upgrade each package to at least the version in the "
-                      "\"Upgrade to\" column, then run the scan again.")
+        rows.append([f"{name} {version}", ecosystem, package_worst, str(len(vulns)), target or "No fix listed",
+                     where])
     _table(doc, ["Package", "Ecosystem", "Worst", "Vulns", "Upgrade to", "Found in"], rows,
            widths=[3.6, 1.8, 1.8, 1.2, 2.6, 6.0], severity_col=2, mono_cols=(5,))
     doc.add_heading("Vulnerability details", level=2)
@@ -617,17 +753,26 @@ def _quality(doc, open_findings: list[dict]) -> None:
     if not items:
         doc.add_paragraph("No bad practices were reported.")
         return
-    doc.add_paragraph("These findings are not direct vulnerabilities, but they make code harder to review "
-                      "and maintain, and they often hide real bugs.")
     groups: dict[str, list[dict]] = defaultdict(list)
     for finding in items:
         groups[finding["title"]].append(finding)
+    _section_label(doc, "Summary")
+    _text_paragraph(doc, f"The scanners reported {_plural(len(items), 'bad practice')} "
+                         f"({_plural(len(groups), 'different issue')}). These are not vulnerabilities by "
+                         "themselves, but they make the code harder to review and maintain, and they often "
+                         "hide real bugs.")
+    _section_label(doc, "Impact")
+    _text_paragraph(doc, QUALITY_IMPACT)
+    _section_label(doc, "Remediation")
+    _text_paragraph(doc, QUALITY_REMEDIATION)
     rows = []
     for title, members in sorted(groups.items(), key=lambda kv: (min(f["severity_rank"] for f in kv[1]), -len(kv[1]))):
-        examples = ", ".join(_location(f) for f in members[:3]) + (" ..." if len(members) > 3 else "")
-        rows.append([title, min(members, key=lambda f: f["severity_rank"])["severity"], str(len(members)), examples])
-    _table(doc, ["Issue", "Severity", "Count", "Examples"], rows, widths=[5.2, 1.9, 1.3, 8.6], severity_col=1,
-           mono_cols=(3,))
+        examples = ", ".join(_location(f) for f in members[:2]) + (f" (+{len(members) - 2} more)"
+                                                                     if len(members) > 2 else "")
+        rows.append([title, min(members, key=lambda f: f["severity_rank"])["severity"], str(len(members)),
+                     _recommendation(members[0]), examples])
+    _table(doc, ["Issue", "Severity", "Count", "Recommendation", "Examples"], rows,
+           widths=[3.3, 1.7, 1.4, 6.6, 4.0], severity_col=1, mono_cols=(4,))
     complex_functions = sorted(
         (f for f in items if f["tool"] == "lizard" and f["rule_id"] == "lizard.high-complexity"),
         key=lambda f: -int(f["extra"].get("complexity", 0)),
@@ -638,6 +783,19 @@ def _quality(doc, open_findings: list[dict]) -> None:
                [[f["extra"].get("function", "?"), _location(f), str(f["extra"].get("complexity", "")),
                  str(f["extra"].get("nloc", "")), str(f["extra"].get("parameters", ""))] for f in complex_functions],
                widths=[4.4, 7.4, 2.0, 1.6, 1.6], mono_cols=(1,))
+
+
+def _cvss(finding: dict) -> float:
+    try:
+        return float(finding["extra"].get("cvss") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _recommendation(finding: dict) -> str:
+    """Opengrep puts its advice in the message; the other tools put it in the fix text."""
+    text = finding["message"] if finding["tool"] == "opengrep" else (finding["fix"] or finding["message"])
+    return _shorten(str(text).replace("`", ""), 260)
 
 
 def _appendix(doc, scan: dict, false_positives: list[dict]) -> None:

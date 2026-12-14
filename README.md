@@ -59,13 +59,20 @@ code in several languages.
 The Word report contains:
 
 1. Cover page with project details, overall risk and scanner versions
-2. Executive summary with severity counts, charts and the issues to fix first
+2. Executive summary with severity counts, charts and the issues to fix first, each with its impact and
+   first remediation step
 3. Scope and method: languages, files, scanners, limitations
-4. Summary table of all security issues
-5. Detailed findings: description, CWE, OWASP category, affected files and lines, code examples, how to fix, references
-6. Vulnerable dependencies with the version to upgrade to
-7. Bad practices and the most complex functions
+4. Summary table of all security issues with their impact
+5. Detailed findings. Each type of issue has a **Summary** (what the weakness is), **Impact** (what an
+   attacker could do) and **Remediation** (steps to fix it), followed by the CWE, OWASP category, scanner
+   notes, affected files and lines, code examples and references
+6. Vulnerable dependencies: summary, impact and remediation, then the version to upgrade each package to
+7. Bad practices: summary, impact and remediation, a recommendation for each issue, and the most complex
+   functions
 8. Appendices: false positives, scanner run details, severity definitions
+
+The summary, impact and remediation texts describe each type of weakness in general. They are added when
+the report is created, so reports for older scans include them too.
 
 ## Privacy and safety
 
