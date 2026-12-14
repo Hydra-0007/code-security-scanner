@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block content %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <h1>New scan</h1>
+  <p class="muted">
+    Choose the code to review. The scanners look for SQL injection, cross-site scripting (XSS), command
+    injection, hardcoded secrets, weak cryptography, vulnerable libraries, bad practices and more.
+  </p>
+  <div class="grid-3">
+    <div class="option">
+      <h2><span class="step">1</span> Choose a folder</h2>
+      <p class="small">Pick a project folder in the browser. Dependency and build folders such as
+        <code>node_modules</code>, <code>.git</code> and <code>dist</code> are skipped.</p>
+      <form id="folder-form" data-excluded="{{ excluded_dirs }}">
+        <label>Project name <span class="muted">(optional)</span>
+          <input type="text" name="name" maxlength="120" placeholder="My project"></label>
+        <label>Folder
+          <input type="file" id="folder-input" webkitdirectory directory multiple></label>
+        <p id="folder-summary" class="muted small"></p>
+        <div class="progress" id="folder-progress" hidden>
+          <div class="progress-track"><div class="progress-fill"></div></div>
+          <span class="progress-text small"></span>
+        </div>
+        <button type="submit" class="btn primary" id="folder-submit" disabled>Upload and scan</button>
+      </form>
+    </div>
+
+    <div class="option">
+      <h2><span class="step">2</span> Upload a ZIP file</h2>
+      <p class="small">Upload a <code>.zip</code> of the project (up to 2 GB). It is unpacked on this
+        computer and deleted after the scan.</p>
+      <form method="post" action="/scans/zip" enctype="multipart/form-data" class="js-busy-form">
+        <label>Project name <span class="muted">(optional)</span>
+          <input type="text" name="name" maxlength="120"></label>
+        <label>ZIP file
+          <input type="file" name="file" accept=".zip,application/zip,application/x-zip-compressed" required></label>
+        <button class="btn primary" type="submit" data-busy-text="Uploading...">Upload and scan</button>
+      </form>
+    </div>
+
+    <div class="option">
+      <h2><span class="step">3</span> Folder on this PC</h2>
+      <p class="small">Fastest for big projects: nothing is copied. In File Explorer, hold
+        <kbd>Shift</kbd>, right-click the folder and choose <em>Copy as path</em>, then paste it here.</p>
+      <form method="post" action="/scans/path" class="js-busy-form">
+        <label>Project name <span class="muted">(optional)</span>
+          <input type="text" name="name" maxlength="120"></label>
+        <label>Folder path
+          <input type="text" name="path" required placeholder="C:\Projects\my-app"></label>
+        <button class="btn primary" type="submit" data-busy-text="Starting...">Scan folder</button>
+      </form>
+    </div>
+  </div>
+  <p class="muted small demo-hint">To try the tool, scan the sample project that comes with it:
+    <code class="copyable" title="Click to copy">{{ demo_path }}</code></p>
+</section>
+
+<section class="card">
+  <h2>Scan history</h2>
+  {% if scans %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>#</th><th>Project</th><th>Started</th><th>Status</th>
+        {% for sev in severities %}<th class="num">{{ sev }}</th>{% endfor %}<th></th></tr>
+    </thead>
+    <tbody>
+    {% for s in scans %}
+      <tr>
+        <td class="muted">{{ s.id }}</td>
+        <td><a href="/scans/{{ s.id }}"><strong>{{ s.name }}</strong></a>
+          <div class="muted small ellipsis" title="{{ s.source_label }}">{{ s.source_label }}</div></td>
+        <td class="nowrap small" data-time="{{ s.created_at }}">{{ s.created_at }}</td>
+        <td><span class="status status-{{ s.status }}">{{ s.status }}</span></td>
+        {% for sev in severities %}
+        <td class="num"><span class="count sev-{{ sev|lower }}{% if not s.severity_counts[sev] %} zero{% endif %}">{{ s.severity_counts[sev] }}</span></td>
+        {% endfor %}
+        <td class="nowrap">{% if s.status == 'done' %}<a class="btn small" href="/scans/{{ s.id }}/report.docx">DOCX report</a>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">No scans yet.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Installed scanners</h2>
+  <table class="table compact">
+    <tbody>
+    {% for name, tool in tools.items() %}
+      <tr><td>{{ tool.label }}</td>
+        <td>{% if tool.version %}<span class="status status-done">{{ tool.version }}</span>{% else %}<span class="status status-failed">missing - run Start-Scanner.bat again</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
