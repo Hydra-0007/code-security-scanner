@@ -109,6 +109,10 @@ def run(ctx: ScanContext) -> list[Finding]:
         str(exe), "scan", "source", "--recursive",
         "--offline", "--download-offline-databases",
         "--allow-no-lockfiles",
+        # OSV-Scanner also obeys .gitignore files in parent folders. Uploads are stored under
+        # this tool's data folder, which its own .gitignore lists, so ignore rules must be off.
+        # Dependency and build folders are still skipped by the --x-exclude options below.
+        "--no-ignore",
         "--format", "json", "--output-file", str(output),
         "--verbosity", "error",
     ]

@@ -70,20 +70,30 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title=config.APP_NAME, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _is_cross_site(request: Request) -> bool:
+    """True when a request was sent by another website open in the browser."""
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site is not None:
+        # Current browsers always send this header and web pages cannot change it. A form on
+        # our own page is "same-origin" even when the browser sends "Origin: null".
+        return fetch_site not in ("same-origin", "none")
+    # Older browsers: compare the Origin header with this server's address.
+    origin = request.headers.get("origin")
+    return origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host', '')}"
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     # Block cross-site requests so other websites open in the browser cannot start scans,
     # change findings or delete data through this local server.
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("origin")
-        fetch_site = request.headers.get("sec-fetch-site")
-        expected = f"{request.url.scheme}://{request.headers.get('host', '')}"
-        if (origin and origin != expected) or (fetch_site and fetch_site not in ("same-origin", "none")):
-            return PlainTextResponse("Cross-site request blocked.", status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and _is_cross_site(request):
+        return PlainTextResponse("Cross-site request blocked.", status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    # "same-origin" (not "no-referrer"): with "no-referrer" browsers send "Origin: null" on
+    # form posts. Links to other sites still get no referrer.
+    response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
         "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
