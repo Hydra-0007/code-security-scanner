@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}{{ scan.name }} - {{ app_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a href="/" class="muted small">&larr; All scans</a>
+    <h1>{{ scan.name }} <span class="status status-{{ scan.status }}">{{ scan.status }}</span></h1>
+    <p class="muted small">Scan #{{ scan.id }} &middot; <span class="ellipsis-inline" title="{{ scan.source_label }}">{{ scan.source_label }}</span>
+      &middot; <span data-time="{{ scan.created_at }}">{{ scan.created_at }}</span>
+      {% if scan.inventory.file_count %}&middot; {{ "{:,}".format(scan.inventory.file_count) }} files, {{ "{:,}".format(scan.inventory.line_count) }} lines of code{% endif %}</p>
+  </div>
+  <div class="actions">
+    {% if scan.status == 'done' %}<a class="btn primary" href="/scans/{{ scan.id }}/report.docx">Download DOCX report</a>{% endif %}
+    {% if scan.source_type == 'path' and not running %}
+    <form method="post" action="/scans/{{ scan.id }}/rescan"><button class="btn" type="submit">Scan again</button></form>
+    {% endif %}
+    {% if not running %}
+    <form method="post" action="/scans/{{ scan.id }}/delete" class="js-confirm" data-confirm="Delete this scan and all its findings?">
+      <button class="btn danger" type="submit">Delete</button></form>
+    {% endif %}
+  </div>
+</div>
+
+{% if scan.error %}<div class="alert {{ 'error' if scan.status == 'failed' else 'warn' }}">{{ scan.error }}</div>{% endif %}
+
+<section class="card" id="progress"{% if running %} data-poll="/api/scans/{{ scan.id }}/status"{% endif %}>
+  {% if running %}
+  <h2><span class="spinner" aria-hidden="true"></span> Scanning...</h2>
+  <p class="muted small">This page updates by itself. The first scan of a project with dependency files
+    downloads the vulnerability database for its languages (up to a few hundred MB), which can take a few minutes.</p>
+  {% else %}
+  <details{% if scan.status == 'failed' %} open{% endif %}>
+    <summary><h2 class="inline">Scanners</h2> <span class="muted small">(details)</span></summary>
+  {% endif %}
+  <table class="table compact tools">
+    <thead><tr><th>Scanner</th><th>Status</th><th class="num">Findings</th><th class="num">Time</th><th>Notes</th></tr></thead>
+    <tbody>
+    {% for name, run in scan.tool_runs.items() %}
+      <tr data-tool="{{ name }}">
+        <td>{{ run.label }} <span class="muted small js-version">{{ run.version }}</span></td>
+        <td><span class="status status-{{ run.status }} js-status">{{ run.status }}</span></td>
+        <td class="num js-findings">{{ run.findings }}</td>
+        <td class="num js-seconds">{{ run.seconds }} s</td>
+        <td class="small js-message pre-line">{{ run.message }}</td>
+      </tr>
+    {% else %}
+      <tr class="js-placeholder"><td colspan="5" class="muted">Preparing the scan...</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if not running %}</details>{% endif %}
+</section>
+
+{% if summary %}
+<section class="stats">
+  {% for sev in severities %}
+  <a class="stat sev-{{ sev|lower }}" href="?severity={{ sev }}#findings">
+    <span class="stat-num">{{ summary.severity[sev] }}</span><span class="stat-label">{{ sev }}</span></a>
+  {% endfor %}
+</section>
+
+<section class="grid-2">
+  <div class="card">
+    <h2>By category</h2>
+    {% set cat_max = (summary.category.values()|max) if summary.category else 1 %}
+    {% for cat in categories %}
+    <a class="bar-row" href="?category={{ cat|urlencode }}#findings">
+      <span class="bar-label">{{ cat }}</span>
+      <span class="bar"><span class="bar-fill" data-value="{{ summary.category.get(cat, 0) }}" data-max="{{ cat_max }}"></span></span>
+      <span class="bar-num">{{ summary.category.get(cat, 0) }}</span></a>
+    {% endfor %}
+    <h2 class="mt">Most affected files</h2>
+    {% if summary.top_files %}
+    {% set file_max = summary.top_files[0][1] %}
+    {% for file, count in summary.top_files %}
+    <a class="bar-row" href="?q={{ file|urlencode }}#findings" title="{{ file }}">
+      <span class="bar-label mono ellipsis">{{ file }}</span>
+      <span class="bar"><span class="bar-fill alt" data-value="{{ count }}" data-max="{{ file_max }}"></span></span>
+      <span class="bar-num">{{ count }}</span></a>
+    {% endfor %}
+    {% else %}<p class="muted small">No security findings.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>OWASP Top 10:2025</h2>
+    {% set ns = namespace(max=1) %}
+    {% for code in owasp_names %}{% set c = owasp_counts[code] %}{% if c > ns.max %}{% set ns.max = c %}{% endif %}{% endfor %}
+    {% for code, name in owasp_names.items() %}
+    <a class="bar-row" href="?owasp={{ code }}#findings">
+      <span class="bar-label"><strong>{{ code }}</strong> {{ name }}</span>
+      <span class="bar"><span class="bar-fill owasp" data-value="{{ owasp_counts[code] }}" data-max="{{ ns.max }}"></span></span>
+      <span class="bar-num">{{ owasp_counts[code] }}</span></a>
+    {% endfor %}
+    <h2 class="mt">Languages</h2>
+    <p class="small">{% for lang, info in scan.inventory.get('languages', {}).items() %}<span class="chip">{{ lang }} <span class="muted">{{ info.files }}</span></span>{% else %}<span class="muted">No recognised source files.</span>{% endfor %}</p>
+  </div>
+</section>
+
+<section class="card" id="findings">
+  <h2>Findings <span class="muted">({{ total }})</span></h2>
+  <form method="get" action="#findings" class="filters js-autosubmit">
+    <select name="severity" aria-label="Severity">
+      <option value="">All severities</option>
+      {% for sev in severities %}<option value="{{ sev }}"{% if filters.severity == sev %} selected{% endif %}>{{ sev }}</option>{% endfor %}
+    </select>
+    <select name="category" aria-label="Category">
+      <option value="">All categories</option>
+      {% for cat in categories %}<option value="{{ cat }}"{% if filters.category == cat %} selected{% endif %}>{{ cat }}</option>{% endfor %}
+    </select>
+    <select name="owasp" aria-label="OWASP category">
+      <option value="">All OWASP categories</option>
+      {% for code, name in owasp_names.items() %}<option value="{{ code }}"{% if filters.owasp == code %} selected{% endif %}>{{ code }} {{ name }}</option>{% endfor %}
+    </select>
+    <select name="tool" aria-label="Scanner">
+      <option value="">All scanners</option>
+      {% for name in tool_names %}<option value="{{ name }}"{% if filters.tool == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <select name="status" aria-label="Status">
+      <option value="open"{% if filters.status == 'open' %} selected{% endif %}>Open</option>
+      <option value="false_positive"{% if filters.status == 'false_positive' %} selected{% endif %}>False positives ({{ summary.false_positives }})</option>
+      <option value="all"{% if filters.status == 'all' %} selected{% endif %}>All</option>
+    </select>
+    <input type="search" name="q" value="{{ filters.q }}" placeholder="Search file, rule or text" aria-label="Search">
+    <button class="btn" type="submit">Search</button>
+    <a class="btn ghost" href="/scans/{{ scan.id }}#findings">Reset</a>
+  </form>
+  <p id="fp-note" class="alert info small" hidden>Saved. Findings marked as false positive are left out of the
+    counts and the DOCX report. Reload the page to update the counts.</p>
+
+  {% for f in findings %}
+  <details class="finding{% if f.status == 'false_positive' %} is-fp{% endif %}" id="f{{ f.id }}">
+    <summary>
+      <span class="badge sev-{{ f.severity|lower }}">{{ f.severity }}</span>
+      <span class="f-title"><strong>{{ f.title }}</strong>
+        <span class="muted small">{{ f.extra.rule_name or f.rule_id }}</span></span>
+      <span class="f-loc mono small" title="{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</span>
+      <span class="chip small">{{ f.category }}</span>
+    </summary>
+    <div class="f-body">
+      <p class="pre-line">{{ f.message }}</p>
+      {% if f.snippet %}
+      <pre class="code">{% for line in f.snippet.split('\n') %}{% set n = f.snippet_start + loop.index0 %}<span class="ln{{ ' hl' if f.line <= n <= (f.end_line or f.line) else '' }}"><span class="num">{{ n }}</span>{{ line }}</span>{% endfor %}</pre>
+      {% endif %}
+      <dl class="meta">
+        <dt>How to fix</dt><dd>{{ f.fix }}</dd>
+        {% if f.extra.suggested_code %}<dt>Suggested code</dt><dd><code>{{ f.extra.suggested_code }}</code></dd>{% endif %}
+        {% if f.extra.package %}<dt>Package</dt><dd>{{ f.extra.package }} {{ f.extra.version }} ({{ f.extra.ecosystem }}){% if f.extra.cvss %} &middot; CVSS {{ f.extra.cvss }}{% endif %}</dd>{% endif %}
+        {% if f.extra.also_in %}<dt>Also listed in</dt><dd class="mono small">{{ f.extra.also_in|join(', ') }}</dd>{% endif %}
+        {% if f.cwe %}<dt>CWE</dt><dd><a href="https://cwe.mitre.org/data/definitions/{{ f.cwe[4:] }}.html" target="_blank" rel="noopener noreferrer">{{ f.cwe }}</a></dd>{% endif %}
+        {% if f.owasp %}<dt>OWASP</dt><dd>{{ f.owasp }}</dd>{% endif %}
+        <dt>Detected by</dt><dd>{{ f.tool }}: <span class="mono small">{{ f.rule_id }}</span>
+          {% if f.extra.also_reported_by %}<br><span class="muted small">Also reported by {{ f.extra.also_reported_by|join(', ') }}</span>{% endif %}</dd>
+        {% if f.confidence %}<dt>Confidence</dt><dd>{{ f.confidence }}</dd>{% endif %}
+        {% if f.refs %}<dt>References</dt><dd>{% for r in f.refs %}<a href="{{ r }}" target="_blank" rel="noopener noreferrer">{{ r }}</a><br>{% endfor %}</dd>{% endif %}
+      </dl>
+      <button type="button" class="btn small js-fp" data-id="{{ f.id }}" data-status="{{ f.status }}">
+        {{ 'Mark as open again' if f.status == 'false_positive' else 'Mark as false positive' }}</button>
+    </div>
+  </details>
+  {% else %}
+  <p class="muted">No findings match these filters.</p>
+  {% endfor %}
+
+  {% if total_pages > 1 %}
+  <nav class="pager">
+    {% if page > 1 %}<a class="btn small" href="{{ page_url(page - 1) }}">&larr; Previous</a>{% endif %}
+    <span class="muted small">Page {{ page }} of {{ total_pages }}</span>
+    {% if page < total_pages %}<a class="btn small" href="{{ page_url(page + 1) }}">Next &rarr;</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

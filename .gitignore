@@ -1,0 +1,9 @@
+# Created by Start-Scanner.bat / scripts\setup.ps1 (anchored with "/" so scanner/tools/ is kept)
+/.venv/
+/tools/
+
+# Created when the tool runs (scan database, uploads, vulnerability databases)
+/data/
+
+__pycache__/
+*.py[cod]

@@ -1,0 +1,5 @@
+# Windows scripts are stored with CRLF line endings exactly as they are, so the files in a
+# "Download ZIP" archive work in cmd.exe (labels and goto can fail with LF-only line endings).
+*.bat -text
+*.cmd -text
+*.ps1 -text
