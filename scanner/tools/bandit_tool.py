@@ -18,8 +18,16 @@ _SECRET_TESTS = {"B105", "B106", "B107"}
 _QUALITY_TESTS = {"B101", "B110", "B112"}
 # B401-B415 only report that a risky module is imported, which is a hint rather than a flaw.
 _IMPORT_TESTS = {f"B{n}" for n in range(401, 416)}
-# Bandit labels Flask debug mode as CWE-94; "active debug code" describes it better.
-_CWE_OVERRIDES = {"B201": 489}
+# Bandit's CWE for these tests does not describe the risk, so the report's impact text would be
+# wrong. For example, it labels exec() and eval() as OS command injection.
+_CWE_OVERRIDES = {
+    "B102": 95,   # exec(): code injection
+    "B201": 489,  # Flask debug=True: active debug code
+    "B307": 95,   # eval(): code injection
+    "B506": 502,  # yaml.load(): unsafe deserialization
+    "B701": 79,   # Jinja2 autoescape=False: cross-site scripting
+    **{f"B{n}": 776 for n in range(313, 321)},  # XML parsers: entity expansion ("billion laughs")
+}
 _SEVERITY = {"HIGH": "High", "MEDIUM": "Medium", "LOW": "Low"}
 
 
